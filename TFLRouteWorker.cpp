@@ -6,6 +6,7 @@
 #include <QJsonObject>
 #include <QUrlQuery>
 #include <QFile>
+#include <QSaveFile>
 #include <QTextStream>
 #include <QDebug>
 #include <QDir>
@@ -27,7 +28,15 @@ TFLRouteWorker::TFLRouteWorker(QObject *parent) : QObject(parent)
             qDebug() << "Internet failed : " << reply->errorString();
 
             if( _bDownloadRoutes )
+            {
+                _routeErrors = true;
+                const QString target = _currentLineId.isEmpty()
+                    ? QStringLiteral("route list") : _currentLineId;
+                emit progressSoFar(QStringLiteral("Download failed for %1 (HTTP %2)")
+                    .arg(target)
+                    .arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()));
                 downloadNextLine();
+            }
             else
                 downloadNextStops();
 
@@ -63,6 +72,10 @@ TFLRouteWorker::TFLRouteWorker(QObject *parent) : QObject(parent)
 
 void TFLRouteWorker::downloadAllRoutesList(bool bInbound, bool busOnly)
 {
+    _bDownloadRoutes = true;
+    _routeErrors = false;
+    _currentLineId.clear();
+    _allRoutesList.clear();
     _bInbound = bInbound;
     _bBusOnly = busOnly;
     beginWork();
@@ -167,6 +180,11 @@ void TFLRouteWorker::storeAllRouteIDsInList(const QByteArray &json)
     QJsonArray arr = document.array();
 
     _allRoutesList.clear();
+    if (_bDownloadRoutes && arr.isEmpty())
+    {
+        _routeErrors = true;
+        emit progressSoFar(QStringLiteral("Route list was empty or invalid"));
+    }
 
     for( const QJsonValue &value : std::as_const(arr))
     {
@@ -191,6 +209,14 @@ void TFLRouteWorker::processRoute(const QByteArray &json)
     topObject["lineName"] = rootObj["lineName"];
 
     QString mode = rootObj["mode"].toString();
+
+    if (rootObj["lineId"].toString() != _currentLineId || mode.isEmpty()
+        || !rootObj["stopPointSequences"].isArray())
+    {
+        _routeErrors = true;
+        emit progressSoFar(QStringLiteral("Invalid route data for ") + _currentLineId);
+        return;
+    }
 
     if( _bBusOnly && mode != "bus")
         return;
@@ -238,29 +264,39 @@ void TFLRouteWorker::processRoute(const QByteArray &json)
     finalDocument.setObject(topObject);
 
     QDir d = QDir::current();
-    d.cd("Routes");
-    d.cd(_bInbound?"inbound":"outbound");
-    d.mkdir(mode);
-    d.cd(mode);
-
-    QFile file(QString("%2/%1.txt").arg(_currentLineId).arg(d.canonicalPath()));
-    if( !file.open(QIODevice::WriteOnly))
+    if (!d.cd(_bInbound ? "Routes/inbound" : "Routes/outbound")
+        || !d.mkpath(mode) || !d.cd(mode))
     {
-        emit progressSoFar("Failed : " + _currentLineId);
+        _routeErrors = true;
+        emit progressSoFar(QStringLiteral("Cannot open route directory for ") + _currentLineId);
+        return;
     }
-    else
+    const QString path = d.filePath(_currentLineId + QStringLiteral(".txt"));
+    const QByteArray bytes = finalDocument.toJson(QJsonDocument::Compact);
+    QFile existing(path);
+    if (existing.open(QIODevice::ReadOnly) && existing.readAll() == bytes)
     {
-        QString msg = QString( "Saved: %1 -- Routes Left : %2").arg(file.fileName()).arg(_allRoutesList.size());
-        emit progressSoFar(msg);
-
-        QTextStream textStream(&file);
-        textStream << finalDocument.toJson(QJsonDocument::Compact);
-        file.close();
+        emit progressSoFar(QStringLiteral("Unchanged: ") + path);
+        return;
     }
+    existing.close();
 
-    d.cdUp();
-    d.cdUp();
-    d.cdUp();
+    QSaveFile file(path);
+    QString operation;
+    if (!file.open(QIODevice::WriteOnly))
+        operation = QStringLiteral("open");
+    else if (file.write(bytes) != bytes.size())
+        operation = QStringLiteral("write");
+    else if (!file.commit())
+        operation = QStringLiteral("commit");
+    if (!operation.isEmpty())
+    {
+        _routeErrors = true;
+        emit progressSoFar(QStringLiteral("Cannot %1 %2 (%3)").arg(operation, path, file.errorString()));
+        return;
+    }
+    emit progressSoFar(QStringLiteral("Saved: %1 -- Routes Left : %2")
+        .arg(path).arg(_allRoutesList.size()));
 }
 
 void TFLRouteWorker::downloadNextLine()

@@ -25,6 +25,7 @@ public:
 
     void downloadAllRoutesList(bool bInbound=false, bool busOnly=false);
     void downloadAllStopPoints();
+    bool hadRouteErrors() const { return _routeErrors; }
 
     void buildAllStopPointsFromRoutes();
 
@@ -57,6 +58,7 @@ private:
     bool _bBusOnly = false;
     QString _currentLineId;
     bool _bDownloadRoutes = true;
+    bool _routeErrors = false;
 };
 
 #endif // TFLROUTEWORKER_H

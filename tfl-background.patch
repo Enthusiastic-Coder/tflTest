@@ -1,0 +1,214 @@
+diff --git a/TFLRouteWorker.cpp b/TFLRouteWorker.cpp
+index f39b17c..3993bb1 100644
+--- a/TFLRouteWorker.cpp
++++ b/TFLRouteWorker.cpp
+@@ -6,6 +6,7 @@
+ #include <QJsonObject>
+ #include <QUrlQuery>
+ #include <QFile>
++#include <QSaveFile>
+ #include <QTextStream>
+ #include <QDebug>
+ #include <QDir>
+@@ -27,7 +28,15 @@ TFLRouteWorker::TFLRouteWorker(QObject *parent) : QObject(parent)
+             qDebug() << "Internet failed : " << reply->errorString();
+ 
+             if( _bDownloadRoutes )
++            {
++                _routeErrors = true;
++                const QString target = _currentLineId.isEmpty()
++                    ? QStringLiteral("route list") : _currentLineId;
++                emit progressSoFar(QStringLiteral("Download failed for %1 (HTTP %2)")
++                    .arg(target)
++                    .arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()));
+                 downloadNextLine();
++            }
+             else
+                 downloadNextStops();
+ 
+@@ -63,6 +72,10 @@ TFLRouteWorker::TFLRouteWorker(QObject *parent) : QObject(parent)
+ 
+ void TFLRouteWorker::downloadAllRoutesList(bool bInbound, bool busOnly)
+ {
++    _bDownloadRoutes = true;
++    _routeErrors = false;
++    _currentLineId.clear();
++    _allRoutesList.clear();
+     _bInbound = bInbound;
+     _bBusOnly = busOnly;
+     beginWork();
+@@ -167,6 +180,11 @@ void TFLRouteWorker::storeAllRouteIDsInList(const QByteArray &json)
+     QJsonArray arr = document.array();
+ 
+     _allRoutesList.clear();
++    if (_bDownloadRoutes && arr.isEmpty())
++    {
++        _routeErrors = true;
++        emit progressSoFar(QStringLiteral("Route list was empty or invalid"));
++    }
+ 
+     for( const QJsonValue &value : std::as_const(arr))
+     {
+@@ -192,6 +210,14 @@ void TFLRouteWorker::processRoute(const QByteArray &json)
+ 
+     QString mode = rootObj["mode"].toString();
+ 
++    if (rootObj["lineId"].toString() != _currentLineId || mode.isEmpty()
++        || !rootObj["stopPointSequences"].isArray())
++    {
++        _routeErrors = true;
++        emit progressSoFar(QStringLiteral("Invalid route data for ") + _currentLineId);
++        return;
++    }
++
+     if( _bBusOnly && mode != "bus")
+         return;
+ 
+@@ -238,29 +264,39 @@ void TFLRouteWorker::processRoute(const QByteArray &json)
+     finalDocument.setObject(topObject);
+ 
+     QDir d = QDir::current();
+-    d.cd("Routes");
+-    d.cd(_bInbound?"inbound":"outbound");
+-    d.mkdir(mode);
+-    d.cd(mode);
+-
+-    QFile file(QString("%2/%1.txt").arg(_currentLineId).arg(d.canonicalPath()));
+-    if( !file.open(QIODevice::WriteOnly))
++    if (!d.cd(_bInbound ? "Routes/inbound" : "Routes/outbound")
++        || !d.mkpath(mode) || !d.cd(mode))
+     {
+-        emit progressSoFar("Failed : " + _currentLineId);
++        _routeErrors = true;
++        emit progressSoFar(QStringLiteral("Cannot open route directory for ") + _currentLineId);
++        return;
+     }
+-    else
++    const QString path = d.filePath(_currentLineId + QStringLiteral(".txt"));
++    const QByteArray bytes = finalDocument.toJson(QJsonDocument::Compact);
++    QFile existing(path);
++    if (existing.open(QIODevice::ReadOnly) && existing.readAll() == bytes)
+     {
+-        QString msg = QString( "Saved: %1 -- Routes Left : %2").arg(file.fileName()).arg(_allRoutesList.size());
+-        emit progressSoFar(msg);
+-
+-        QTextStream textStream(&file);
+-        textStream << finalDocument.toJson(QJsonDocument::Compact);
+-        file.close();
++        emit progressSoFar(QStringLiteral("Unchanged: ") + path);
++        return;
+     }
+-
+-    d.cdUp();
+-    d.cdUp();
+-    d.cdUp();
++    existing.close();
++
++    QSaveFile file(path);
++    QString operation;
++    if (!file.open(QIODevice::WriteOnly))
++        operation = QStringLiteral("open");
++    else if (file.write(bytes) != bytes.size())
++        operation = QStringLiteral("write");
++    else if (!file.commit())
++        operation = QStringLiteral("commit");
++    if (!operation.isEmpty())
++    {
++        _routeErrors = true;
++        emit progressSoFar(QStringLiteral("Cannot %1 %2 (%3)").arg(operation, path, file.errorString()));
++        return;
++    }
++    emit progressSoFar(QStringLiteral("Saved: %1 -- Routes Left : %2")
++        .arg(path).arg(_allRoutesList.size()));
+ }
+ 
+ void TFLRouteWorker::downloadNextLine()
+diff --git a/TFLRouteWorker.h b/TFLRouteWorker.h
+index 233287c..b85e786 100644
+--- a/TFLRouteWorker.h
++++ b/TFLRouteWorker.h
+@@ -25,6 +25,7 @@ public:
+ 
+     void downloadAllRoutesList(bool bInbound=false, bool busOnly=false);
+     void downloadAllStopPoints();
++    bool hadRouteErrors() const { return _routeErrors; }
+ 
+     void buildAllStopPointsFromRoutes();
+ 
+@@ -57,6 +58,7 @@ private:
+     bool _bBusOnly = false;
+     QString _currentLineId;
+     bool _bDownloadRoutes = true;
++    bool _routeErrors = false;
+ };
+ 
+ #endif // TFLROUTEWORKER_H
+diff --git a/main.cpp b/main.cpp
+index f455a6a..f32b8e4 100644
+--- a/main.cpp
++++ b/main.cpp
+@@ -1,4 +1,10 @@
+ #include "Widget.h"
++#include "TFLRouteWorker.h"
++#include <QCoreApplication>
++#include <QFile>
++#include <QLockFile>
++#include <QTextStream>
++#include <QTimer>
+ #include <QApplication>
+ #include <QSslSocket>
+ #include <QMessageBox>
+@@ -70,8 +76,53 @@ void leastSquares()
+     qDebug() << "CEN :" << QString::fromStdString(centroid.toString());
+ }
+ 
++static int downloadRoutesInBackground(int argc, char *argv[])
++{
++    QCoreApplication app(argc, argv);
++    QLockFile lock(QStringLiteral("tfl-route-download.lock"));
++    if (!lock.tryLock())
++        return 2;
++
++    QFile log(QStringLiteral("tfl-route-download.log"));
++    if (!log.open(QIODevice::WriteOnly | QIODevice::Text))
++        return 3;
++
++    QTextStream output(&log);
++    const auto writeLog = [&output](const QString &message) {
++        output << message << Qt::endl;
++    };
++
++    TFLRouteWorker worker;
++    QObject::connect(&worker, &TFLRouteWorker::progressSoFar, &app, writeLog);
++    bool inbound = true;
++    bool succeeded = true;
++    QObject::connect(&worker, &TFLRouteWorker::finished, &app, [&] {
++        succeeded = succeeded && !worker.hadRouteErrors();
++        if (inbound)
++        {
++            inbound = false;
++            writeLog(QStringLiteral("Downloading outbound routes"));
++            worker.downloadAllRoutesList(false);
++            return;
++        }
++
++        writeLog(succeeded ? QStringLiteral("Route refresh complete")
++                           : QStringLiteral("Route refresh finished with errors"));
++        app.exit(succeeded ? 0 : 1);
++    });
++
++    QTimer::singleShot(0, &app, [&] {
++        writeLog(QStringLiteral("Downloading inbound routes"));
++        worker.downloadAllRoutesList(true);
++    });
++    return app.exec();
++}
++
+ int main(int argc, char *argv[])
+ {
++    if (argc == 2 && QByteArray(argv[1]) == "--download-routes")
++        return downloadRoutesInBackground(argc, argv);
++
+     QCoreApplication::setAttribute(Qt::AA_DisableShaderDiskCache);
+ //    QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
+     QApplication::setAttribute(Qt::AA_UseOpenGLES);

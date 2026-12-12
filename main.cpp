@@ -1,4 +1,10 @@
 #include "Widget.h"
+#include "TFLRouteWorker.h"
+#include <QCoreApplication>
+#include <QFile>
+#include <QLockFile>
+#include <QTextStream>
+#include <QTimer>
 #include <QApplication>
 #include <QSslSocket>
 #include <QMessageBox>
@@ -70,8 +76,53 @@ void leastSquares()
     qDebug() << "CEN :" << QString::fromStdString(centroid.toString());
 }
 
+static int downloadRoutesInBackground(int argc, char *argv[])
+{
+    QCoreApplication app(argc, argv);
+    QLockFile lock(QStringLiteral("tfl-route-download.lock"));
+    if (!lock.tryLock())
+        return 2;
+
+    QFile log(QStringLiteral("tfl-route-download.log"));
+    if (!log.open(QIODevice::WriteOnly | QIODevice::Text))
+        return 3;
+
+    QTextStream output(&log);
+    const auto writeLog = [&output](const QString &message) {
+        output << message << Qt::endl;
+    };
+
+    TFLRouteWorker worker;
+    QObject::connect(&worker, &TFLRouteWorker::progressSoFar, &app, writeLog);
+    bool inbound = true;
+    bool succeeded = true;
+    QObject::connect(&worker, &TFLRouteWorker::finished, &app, [&] {
+        succeeded = succeeded && !worker.hadRouteErrors();
+        if (inbound)
+        {
+            inbound = false;
+            writeLog(QStringLiteral("Downloading outbound routes"));
+            worker.downloadAllRoutesList(false);
+            return;
+        }
+
+        writeLog(succeeded ? QStringLiteral("Route refresh complete")
+                           : QStringLiteral("Route refresh finished with errors"));
+        app.exit(succeeded ? 0 : 1);
+    });
+
+    QTimer::singleShot(0, &app, [&] {
+        writeLog(QStringLiteral("Downloading inbound routes"));
+        worker.downloadAllRoutesList(true);
+    });
+    return app.exec();
+}
+
 int main(int argc, char *argv[])
 {
+    if (argc == 2 && QByteArray(argv[1]) == "--download-routes")
+        return downloadRoutesInBackground(argc, argv);
+
     QCoreApplication::setAttribute(Qt::AA_DisableShaderDiskCache);
 //    QApplication::setAttribute(Qt::AA_EnableHighDpiScaling);
     QApplication::setAttribute(Qt::AA_UseOpenGLES);
