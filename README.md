@@ -25,11 +25,9 @@ Select Release when configuring a single-configuration generator such as Ninja.
 
 ## Background route refresh on Windows
 
-Run `Refresh-TfL-Routes.bat` in the writable staged folder. It starts
-`TFLTest.exe --download-routes` in the background with that folder as its
-working directory. Check `tfl-route-download.log` for progress and completion.
-Files are saved under `Routes/<inbound or outbound>/<mode>/<line>.txt`.
-The launcher returns immediately. The executable exits with 0 on success,
-1 on route errors, 2 if it cannot acquire the lock or 3 if it cannot open the log.
-
-The source already includes the changes in `tfl-background.patch`.
+Double-click `Refresh-TfL-Routes.bat` beside the staged executable. It starts
+the bus-only download in the background. Under `bus-staging` beside the EXE,
+check `tfl-route-download.log` for progress and `Routes/inbound/bus` and
+`Routes/outbound/bus` for the text files. Repeat launches during a refresh
+are ignored. No tracker checkout, backup or merge is involved.
+CMake only deploys the launcher. It never starts a download.

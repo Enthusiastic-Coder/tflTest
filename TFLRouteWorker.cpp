@@ -180,12 +180,6 @@ void TFLRouteWorker::storeAllRouteIDsInList(const QByteArray &json)
     QJsonArray arr = document.array();
 
     _allRoutesList.clear();
-    if (_bDownloadRoutes && arr.isEmpty())
-    {
-        _routeErrors = true;
-        emit progressSoFar(QStringLiteral("Route list was empty or invalid"));
-    }
-
     for( const QJsonValue &value : std::as_const(arr))
     {
         QJsonObject obj = value.toObject();
@@ -193,7 +187,15 @@ void TFLRouteWorker::storeAllRouteIDsInList(const QByteArray &json)
         QString lineId = obj["id"].toString();
         QString modeName = obj["modeName"].toString();
 
-        _allRoutesList << lineId;
+        if (_bDownloadRoutes && _bBusOnly && modeName != "bus")
+            continue;
+        if (!lineId.isEmpty())
+            _allRoutesList << lineId;
+    }
+    if (_bDownloadRoutes && _allRoutesList.isEmpty())
+    {
+        _routeErrors = true;
+        emit progressSoFar(QStringLiteral("No matching routes found"));
     }
 }
 

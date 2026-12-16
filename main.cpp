@@ -101,8 +101,8 @@ static int downloadRoutesInBackground(int argc, char *argv[])
         if (inbound)
         {
             inbound = false;
-            writeLog(QStringLiteral("Downloading outbound routes"));
-            worker.downloadAllRoutesList(false);
+            writeLog(QStringLiteral("Downloading outbound bus routes"));
+            worker.downloadAllRoutesList(false, true);
             return;
         }
 
@@ -112,8 +112,8 @@ static int downloadRoutesInBackground(int argc, char *argv[])
     });
 
     QTimer::singleShot(0, &app, [&] {
-        writeLog(QStringLiteral("Downloading inbound routes"));
-        worker.downloadAllRoutesList(true);
+        writeLog(QStringLiteral("Downloading inbound bus routes"));
+        worker.downloadAllRoutesList(true, true);
     });
     return app.exec();
 }

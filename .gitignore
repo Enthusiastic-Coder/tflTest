@@ -6,3 +6,5 @@ build/
 gen/
 .qtcreator/
 CMakeLists.txt.user*
+route-backups/
+route-refresh/
